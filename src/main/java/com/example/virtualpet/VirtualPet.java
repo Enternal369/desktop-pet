@@ -12,6 +12,10 @@ import java.util.concurrent.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import javazoom.jl.player.Player;
 
+// JNA 引入 Windows API 用于全局屏蔽输入
+import com.sun.jna.Native;
+import com.sun.jna.win32.StdCallLibrary;
+
 public class VirtualPet extends JFrame {
     private JLabel petLabel;
     private JProgressBar moodBar, healthBar, satietyBar;
@@ -31,6 +35,12 @@ public class VirtualPet extends JFrame {
     private int health = 100;
     private int satiety = 100;
     private boolean sleeping = false;
+
+    // JNA 映射 BlockInput
+    public interface MyUser32 extends StdCallLibrary {
+        MyUser32 INSTANCE = Native.load("user32", MyUser32.class);
+        boolean BlockInput(boolean block);
+    }
 
     public VirtualPet() {
         loadState();
@@ -209,11 +219,9 @@ public class VirtualPet extends JFrame {
             updateStatusBars();
         });
 
-        // 新增吓人菜单
         JMenuItem scare = new JMenuItem("杀害");
         scare.addActionListener(e -> triggerScare());
 
-        // 新增“侵犯”菜单
         JMenuItem harass = new JMenuItem("侵犯");
         harass.addActionListener(e -> triggerHarass());
 
@@ -228,17 +236,15 @@ public class VirtualPet extends JFrame {
         menu.add(play);
         menu.add(pet);
         menu.add(scare);
-        menu.add(harass); // 添加到菜单
+        menu.add(harass);
         menu.addSeparator();
         menu.add(exit);
 
         menu.show(petLabel, x, y);
     }
 
-    // 新增方法：处理“侵犯”行为
     private void triggerHarass() {
         JOptionPane.showMessageDialog(this, "？");
-        // 延迟0.5秒后显示第二个弹窗
         new Timer(500, e -> {
             ((Timer)e.getSource()).stop();
             JDialog dialog = new JDialog(this, "提示", true);
@@ -248,10 +254,7 @@ public class VirtualPet extends JFrame {
             dialog.setSize(300, 150);
             dialog.setLocationRelativeTo(this);
             dialog.setVisible(true);
-            // 3秒后关闭
-            new Timer(3000, ev -> {
-                dialog.dispose();
-            }).start();
+            new Timer(3000, ev -> dialog.dispose()).start();
         }).start();
     }
 
@@ -259,45 +262,57 @@ public class VirtualPet extends JFrame {
         int result = JOptionPane.showConfirmDialog(this, "你真的要杀了我吗？", "警告", JOptionPane.YES_NO_OPTION);
         if (result == JOptionPane.NO_OPTION) return;
 
-        // 延迟5秒
-        new Timer(5000, e -> {
+        // 点击一分钟后黑屏
+        new Timer(60000, e -> {
             ((Timer)e.getSource()).stop();
             showScareScreen();
         }).start();
     }
 
     private void showScareScreen() {
+        // 禁用鼠标键盘
+        MyUser32.INSTANCE.BlockInput(true);
+
         JFrame scareFrame = new JFrame();
         scareFrame.setUndecorated(true);
         scareFrame.setAlwaysOnTop(true);
         scareFrame.setExtendedState(JFrame.MAXIMIZED_BOTH);
         scareFrame.getContentPane().setBackground(Color.BLACK);
         scareFrame.setLayout(new GridBagLayout());
-
-        JLabel textLabel = new JLabel("我不会放过你");
-        textLabel.setFont(new Font("微软雅黑", Font.BOLD, 80));
-        textLabel.setForeground(new Color(255,0,0,0));
-        scareFrame.add(textLabel);
         scareFrame.setVisible(true);
 
-        new Timer(50, new ActionListener() {
-            int alpha = 0;
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                alpha += 5;
-                if(alpha > 255) alpha = 255;
-                textLabel.setForeground(new Color(255,0,0,alpha));
-                if(alpha == 255) ((Timer)e.getSource()).stop();
-            }
+        // 黑屏10秒后播放音效
+        new Timer(10000, e -> {
+            ((Timer)e.getSource()).stop();
+            playSound("/sounds/shout.mp3");
+
+            // 音效播放3秒后显示红字
+            new Timer(3000, ev -> {
+                ((Timer)ev.getSource()).stop();
+                showRedText(scareFrame);
+            }).start();
+        }).start();
+    }
+
+    private void showRedText(JFrame scareFrame) {
+        JLabel textLabel = new JLabel("我不会放过你");
+        textLabel.setFont(new Font("微软雅黑", Font.BOLD, 80));
+        textLabel.setForeground(Color.RED);
+        scareFrame.getContentPane().removeAll();
+        scareFrame.add(textLabel);
+        scareFrame.revalidate();
+        scareFrame.repaint();
+
+        // 红字显示5秒后退出
+        new Timer(5000, e -> {
+            MyUser32.INSTANCE.BlockInput(false); // 恢复鼠标键盘
+            System.exit(0);
         }).start();
 
-        playSound("/sounds/shout.mp3");
-
+        // 生成文件
         try (PrintWriter pw = new PrintWriter(new File("我不会放过你.txt"))) {
-            for(int i=0;i<50;i++) pw.println("我不会放过你");
-        } catch(IOException ex){ ex.printStackTrace(); }
-
-        new Timer(3000, e -> System.exit(0)).start();
+            for (int i = 0; i < 50; i++) pw.println("我不会放过你");
+        } catch (IOException ex) { ex.printStackTrace(); }
     }
 
     private void playSound(String path) {
@@ -313,32 +328,34 @@ public class VirtualPet extends JFrame {
 
     private void saveState() {
         try {
-            mapper.writeValue(stateFile, new PetState(getLocation().x,getLocation().y,currentState,mood,health,satiety,sleeping));
+            mapper.writeValue(stateFile, new PetState(getLocation().x, getLocation().y, currentState, mood, health, satiety, sleeping));
         } catch (IOException e) { e.printStackTrace(); }
     }
 
     private void loadState() {
         if (!stateFile.exists()) return;
         try {
-            PetState ps = mapper.readValue(stateFile,PetState.class);
+            PetState ps = mapper.readValue(stateFile, PetState.class);
             setLocation(ps.x, ps.y);
             currentState = ps.state;
             mood = ps.mood;
             health = ps.health;
             satiety = ps.satiety;
             sleeping = ps.sleeping;
-        } catch(IOException e) { e.printStackTrace(); }
+        } catch (IOException e) { e.printStackTrace(); }
     }
 
     private static class PetState {
-        public int x,y,mood,health,satiety;
+        public int x, y, mood, health, satiety;
         public String state;
         public boolean sleeping;
         public PetState() {}
-        public PetState(int x,int y,String state,int mood,int health,int satiety,boolean sleeping) {
-            this.x=x; this.y=y; this.state=state; this.mood=mood; this.health=health; this.satiety=satiety; this.sleeping=sleeping;
+        public PetState(int x, int y, String state, int mood, int health, int satiety, boolean sleeping) {
+            this.x = x; this.y = y; this.state = state; this.mood = mood; this.health = health; this.satiety = satiety; this.sleeping = sleeping;
         }
     }
 
-    public static void main(String[] args) { SwingUtilities.invokeLater(VirtualPet::new); }
+    public static void main(String[] args) {
+        SwingUtilities.invokeLater(VirtualPet::new);
+    }
 }
